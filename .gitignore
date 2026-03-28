@@ -1,0 +1,39 @@
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+
+# Environment files (contain API keys)
+.env
+.env.local
+.env.*.local
+config/.env
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Data files (too large for git)
+data/
+*.xml
+*.json.gz
+
+# Temporary files
+tmp/
+temp/
+.cache/
+
+# Test coverage
+coverage/

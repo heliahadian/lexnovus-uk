@@ -29,6 +29,31 @@ Thumbs.db
 data/
 *.xml
 *.json.gz
+rulings/
+extracted-arguments/
+reports/
+
+# Progress and log files
+*-progress.json
+*-progress.json.bak
+*-log*.txt
+session-log*.txt
+extraction-log.txt
+*-results.json
+*-report.json
+
+# Config files with secrets
+config/
+
+# Docker and monitoring
+docker/
+monitoring/
+
+# Documentation (optional - keep if needed)
+docs/
+*.md
+!README.md
+!CLAUDE.md
 
 # Temporary files
 tmp/

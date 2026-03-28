@@ -76,7 +76,8 @@ export type QueryType =
   | 'judge_analysis'
   | 'general_search'
   | 'statistics_query'
-  | 'precedent_search';
+  | 'precedent_search'
+  | 'topic_search';
 
 export interface QueryPlan {
   queryType: QueryType;
@@ -95,6 +96,7 @@ export interface ExtractedEntities {
   parties?: string[];
   courts?: string[];
   legalAreas?: string[];
+  topics?: string[];
 }
 
 export interface QueryFilters {
@@ -113,6 +115,7 @@ export type SearchStrategy =
   | 'statute_reference'
   | 'judge_pattern'
   | 'citation_network'
+  | 'topic_lookup'
   | 'combined';
 
 // =============================================================================
@@ -235,4 +238,22 @@ export interface CourtStats {
   avgArgumentsPerCase: number;
   topDoctrines: string[];
   topJudges: string[];
+}
+
+export interface TopicStats {
+  topic: string;
+  totalCases: number;
+  totalArguments: number;
+  successRate: number;
+  courtBreakdown: Record<string, number>;
+  topCourts: string[];
+}
+
+export interface TopicListResult {
+  topics: Array<{
+    name: string;
+    caseCount: number;
+    description?: string;
+  }>;
+  totalTopics: number;
 }

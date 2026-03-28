@@ -73,6 +73,8 @@ export class Neo4jRetriever {
           return await this.searchForStatistics(session, queryPlan);
         case 'precedent_search':
           return await this.searchPrecedents(session, queryPlan);
+        case 'topic_search':
+          return await this.searchByTopic(session, queryPlan);
         case 'general_search':
         default:
           return await this.searchByKeywords(session, queryPlan);
@@ -595,6 +597,224 @@ export class Neo4jRetriever {
       totalMatches: cases.length,
       searchTermsUsed: citations,
     };
+  }
+
+  /**
+   * Search by legal topic/category
+   */
+  async searchByTopic(
+    session: Session,
+    queryPlan: QueryPlan
+  ): Promise<RetrievalResult> {
+    const topics = queryPlan.entities.topics || [];
+    const keywords = queryPlan.entities.keywords || [];
+
+    // Check if this is a "list all topics" query
+    const isListQuery = keywords.some(k =>
+      ['topics', 'categories', 'areas', 'list', 'what', 'which', 'types'].includes(k.toLowerCase())
+    );
+
+    if (isListQuery && topics.length === 0) {
+      // Return topic statistics
+      return await this.getTopicStatistics(session);
+    }
+
+    // Find matching topics from keywords if no explicit topics
+    let searchTopics = topics;
+    if (searchTopics.length === 0) {
+      searchTopics = this.matchTopicsFromKeywords(keywords);
+    }
+
+    if (searchTopics.length === 0) {
+      // Fall back to keyword search
+      return this.searchByKeywords(session, queryPlan);
+    }
+
+    const limit = Math.floor(queryPlan.filters.limit || this.config.maxCases);
+
+    // Search for cases with matching topics
+    const query = `
+      MATCH (c:Case)
+      WHERE any(topic IN $topics WHERE
+        toLower(coalesce(c.primaryTopic, '')) CONTAINS toLower(topic) OR
+        toLower(coalesce(c.secondaryTopic, '')) CONTAINS toLower(topic)
+      )
+      ${this.buildFilters(queryPlan.filters, 'c')}
+      WITH c
+      ORDER BY c.judgmentDate DESC
+      LIMIT $limit
+      OPTIONAL MATCH (a:Argument)-[:IN_CASE]->(c)
+      RETURN
+        c.id as caseId,
+        c.neutralCitation as citation,
+        c.caseName as caseName,
+        c.court as court,
+        c.judgmentDate as judgmentDate,
+        c.primaryTopic as topic,
+        collect({
+          argumentId: a.id,
+          argType: a.type,
+          party: a.party,
+          summary: a.summary,
+          outcome: a.outcome,
+          doctrine: a.specificArgument,
+          confidence: a.confidence
+        })[0..5] as arguments
+    `;
+
+    const result = await session.run(query, { topics: searchTopics, limit: neo4j.int(limit) });
+
+    const cases: CaseReference[] = [];
+    const arguments_: ArgumentReference[] = [];
+
+    for (const record of result.records) {
+      const caseId = record.get('caseId');
+      cases.push({
+        caseId,
+        neutralCitation: record.get('citation'),
+        caseName: record.get('caseName'),
+        court: record.get('court'),
+        year: this.extractYear(record.get('judgmentDate')),
+        summary: `Topic: ${record.get('topic')}`,
+      });
+
+      const args = record.get('arguments') as any[];
+      for (const arg of args) {
+        if (arg.argumentId) {
+          arguments_.push({
+            argumentId: arg.argumentId,
+            caseId,
+            type: arg.argType,
+            party: arg.party,
+            summary: arg.summary,
+            outcome: arg.outcome,
+            doctrine: arg.doctrine,
+            confidence: arg.confidence || 0.5,
+          });
+        }
+      }
+    }
+
+    // Get topic statistics
+    const statsQuery = `
+      MATCH (c:Case)
+      WHERE any(topic IN $topics WHERE
+        toLower(coalesce(c.primaryTopic, '')) CONTAINS toLower(topic)
+      )
+      OPTIONAL MATCH (a:Argument)-[:IN_CASE]->(c)
+      WITH c.primaryTopic as topic, c, a
+      RETURN
+        topic,
+        count(DISTINCT c) as totalCases,
+        count(a) as totalArguments,
+        sum(CASE WHEN a.outcome = 'accepted' THEN 1 ELSE 0 END) as accepted,
+        collect(DISTINCT c.court)[0..5] as courts
+    `;
+
+    const statsResult = await session.run(statsQuery, { topics: searchTopics });
+    let statistics: QueryStatistics | undefined;
+
+    if (statsResult.records.length > 0) {
+      const statsRecord = statsResult.records[0];
+      const totalArgs = statsRecord.get('totalArguments') || 0;
+      const accepted = statsRecord.get('accepted') || 0;
+      statistics = {
+        totalCases: statsRecord.get('totalCases'),
+        totalArguments: totalArgs,
+        successRate: totalArgs > 0 ? accepted / totalArgs : 0,
+        courtBreakdown: {},
+      };
+    }
+
+    return {
+      cases,
+      arguments: arguments_,
+      statistics,
+      totalMatches: cases.length,
+      searchTermsUsed: searchTopics,
+    };
+  }
+
+  /**
+   * Get statistics for all topics
+   */
+  async getTopicStatistics(session: Session): Promise<RetrievalResult> {
+    const query = `
+      MATCH (c:Case)
+      WHERE c.primaryTopic IS NOT NULL
+      WITH c.primaryTopic as topic, count(*) as caseCount
+      ORDER BY caseCount DESC
+      RETURN topic, caseCount
+    `;
+
+    const result = await session.run(query);
+
+    // Build a formatted response with topic statistics
+    const topicStats: Array<{ topic: string; count: number }> = [];
+    let totalCategorized = 0;
+
+    for (const record of result.records) {
+      const topic = record.get('topic');
+      const count = record.get('caseCount').toNumber ? record.get('caseCount').toNumber() : record.get('caseCount');
+      topicStats.push({ topic, count });
+      totalCategorized += count;
+    }
+
+    // Get total case count
+    const totalResult = await session.run('MATCH (c:Case) RETURN count(c) as total');
+    const totalCases = totalResult.records[0]?.get('total').toNumber ?
+      totalResult.records[0].get('total').toNumber() : totalResult.records[0]?.get('total');
+
+    return {
+      cases: [],
+      arguments: [],
+      statistics: {
+        totalCases: totalCategorized,
+        totalArguments: topicStats.length,
+        courtBreakdown: Object.fromEntries(topicStats.map(t => [t.topic, t.count])),
+      },
+      totalMatches: topicStats.length,
+      searchTermsUsed: ['topics', 'categories'],
+    };
+  }
+
+  /**
+   * Match topics from keywords
+   */
+  private matchTopicsFromKeywords(keywords: string[]): string[] {
+    const topicMap: Record<string, string[]> = {
+      'Criminal Law': ['criminal', 'crime', 'murder', 'theft', 'assault', 'robbery', 'fraud', 'sentence', 'prison'],
+      'Family Law': ['family', 'child', 'children', 'custody', 'divorce', 'marriage', 'adoption', 'parental'],
+      'Immigration & Asylum': ['immigration', 'asylum', 'refugee', 'deportation', 'visa', 'border'],
+      'Employment Law': ['employment', 'employee', 'employer', 'dismissal', 'redundancy', 'workplace'],
+      'Contract Law': ['contract', 'breach', 'agreement', 'performance', 'terms'],
+      'Tort & Negligence': ['negligence', 'tort', 'injury', 'damages', 'liability', 'duty of care'],
+      'Administrative & Public Law': ['judicial review', 'public law', 'administrative', 'government', 'council'],
+      'Property & Land Law': ['property', 'land', 'lease', 'landlord', 'tenant', 'mortgage', 'estate'],
+      'Commercial Law': ['commercial', 'company', 'corporate', 'insolvency', 'bankruptcy', 'business'],
+      'Intellectual Property': ['patent', 'trademark', 'copyright', 'intellectual property', 'design'],
+      'Tax Law': ['tax', 'taxation', 'hmrc', 'vat', 'revenue'],
+      'Personal Injury': ['personal injury', 'accident', 'compensation', 'injury claim'],
+      'Constitutional Law': ['constitutional', 'parliament', 'sovereignty'],
+      'Environmental Law': ['environmental', 'pollution', 'planning', 'conservation'],
+      'Healthcare & Medical': ['medical', 'nhs', 'hospital', 'healthcare', 'patient', 'clinical'],
+    };
+
+    const matchedTopics: string[] = [];
+    const lowerKeywords = keywords.map(k => k.toLowerCase());
+
+    for (const [topic, patterns] of Object.entries(topicMap)) {
+      for (const pattern of patterns) {
+        if (lowerKeywords.some(k => k.includes(pattern) || pattern.includes(k))) {
+          if (!matchedTopics.includes(topic)) {
+            matchedTopics.push(topic);
+          }
+          break;
+        }
+      }
+    }
+
+    return matchedTopics;
   }
 
   /**

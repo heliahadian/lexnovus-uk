@@ -95,6 +95,7 @@ Extract the following from each question:
    - "judge_analysis" - Questions about how specific judges rule
    - "statistics_query" - Questions about success rates, trends, frequencies
    - "precedent_search" - Questions about case citations and precedent relationships
+   - "topic_search" - Questions about legal topics, categories, or areas of law (e.g., "what topics are covered", "criminal law cases", "family law")
    - "general_search" - General legal research questions
 
 2. entities: Extract relevant entities:
@@ -105,6 +106,7 @@ Extract the following from each question:
    - keywords: Important legal terms and concepts not covered above
    - courts: Court names if mentioned (UKSC, EWCA, EWHC)
    - legalAreas: Areas of law (contract, tort, criminal, administrative, family)
+   - topics: Legal topic categories (e.g., "Criminal Law", "Family Law", "Immigration & Asylum", "Employment Law", "Contract Law", "Tort & Negligence", "Administrative & Public Law", "Property & Land Law", "Commercial Law", "Intellectual Property", "Tax Law", "Personal Injury", "Constitutional Law", "Environmental Law", "Healthcare & Medical")
 
 3. filters: Query filters:
    - court: Specific court to filter by
@@ -153,6 +155,7 @@ Respond with JSON only.`;
       'judge_analysis',
       'statistics_query',
       'precedent_search',
+      'topic_search',
       'general_search',
     ];
 
@@ -169,6 +172,7 @@ Respond with JSON only.`;
       keywords: this.normalizeArray(parsed.entities?.keywords),
       courts: this.normalizeArray(parsed.entities?.courts),
       legalAreas: this.normalizeArray(parsed.entities?.legalAreas),
+      topics: this.normalizeArray(parsed.entities?.topics),
     };
 
     // If no keywords were extracted, extract from the question
@@ -227,6 +231,12 @@ Respond with JSON only.`;
     if (entities.statutes.length > 0) {
       return 'statute_reference';
     }
+    if (entities.topics && entities.topics.length > 0) {
+      return 'topic_lookup';
+    }
+    if (queryType === 'topic_search') {
+      return 'topic_lookup';
+    }
     if (queryType === 'statistics_query') {
       return 'combined';
     }
@@ -279,7 +289,60 @@ Respond with JSON only.`;
       keywords: [],
       courts: [],
       legalAreas: [],
+      topics: [],
     };
+
+    // Detect topic queries
+    const topicQueryPatterns = [
+      'what topics', 'which topics', 'what categories', 'what areas',
+      'list topics', 'list categories', 'types of cases', 'kinds of cases',
+      'what types', 'what kinds', 'categories of', 'areas of law'
+    ];
+    if (topicQueryPatterns.some(p => lowerQ.includes(p))) {
+      queryType = 'topic_search';
+    }
+
+    // Detect specific topic mentions
+    const topicPatterns: Record<string, string> = {
+      'criminal': 'Criminal Law',
+      'family': 'Family Law',
+      'immigration': 'Immigration & Asylum',
+      'asylum': 'Immigration & Asylum',
+      'employment': 'Employment Law',
+      'contract': 'Contract Law',
+      'negligence': 'Tort & Negligence',
+      'tort': 'Tort & Negligence',
+      'administrative': 'Administrative & Public Law',
+      'public law': 'Administrative & Public Law',
+      'judicial review': 'Administrative & Public Law',
+      'property': 'Property & Land Law',
+      'land law': 'Property & Land Law',
+      'landlord': 'Property & Land Law',
+      'tenant': 'Property & Land Law',
+      'commercial': 'Commercial Law',
+      'company': 'Commercial Law',
+      'corporate': 'Commercial Law',
+      'intellectual property': 'Intellectual Property',
+      'patent': 'Intellectual Property',
+      'trademark': 'Intellectual Property',
+      'copyright': 'Intellectual Property',
+      'tax': 'Tax Law',
+      'personal injury': 'Personal Injury',
+      'constitutional': 'Constitutional Law',
+      'environmental': 'Environmental Law',
+      'medical': 'Healthcare & Medical',
+      'healthcare': 'Healthcare & Medical',
+      'nhs': 'Healthcare & Medical',
+    };
+
+    for (const [pattern, topic] of Object.entries(topicPatterns)) {
+      if (lowerQ.includes(pattern) && !entities.topics!.includes(topic)) {
+        entities.topics!.push(topic);
+        if (queryType === 'general_search') {
+          queryType = 'topic_search';
+        }
+      }
+    }
 
     // Detect query type from patterns
     if (lowerQ.includes('success rate') || lowerQ.includes('how often') ||
